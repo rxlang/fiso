@@ -63,7 +63,7 @@ import fiso
 
 r, w = fiso.pipe(fiso.O_CLOEXEC)
 fiso.write_all(w, "hello pipe")
-assert fiso.read_exact(r, 10) == "hello pipe"
+assert fiso.read_exact(r, 10).decode() == "hello pipe"
 fiso.close(r)
 fiso.close(w)
 ```
@@ -77,8 +77,8 @@ path = "/tmp/my_fiso_demo.fifo"
 fiso.mkfifo(path, 420)          # 0600
 rf = fiso.fifo_open(path, "r", true)   # 非阻塞读端
 wf = fiso.fifo_open(path, "w", false, 2000)  # 2 秒内等到读端
-fiso.write_all(wf, b"fifo-payload")
-assert fiso.read(rf, 1024, 1000) == b"fifo-payload"
+fiso.write_all(wf, "fifo-payload")
+assert fiso.read(rf, 1024, 1000).decode() == "fifo-payload"
 fiso.close(rf)
 fiso.close(wf)
 fiso.unlink(path)
@@ -94,7 +94,7 @@ fiso.mq_send(mq, "high-priority", 9)
 fiso.mq_send(mq, "low-priority", 1)
 
 msg1, prio1 = fiso.mq_receive(mq, 0, 1000)
-assert msg1 == "high-priority" and prio1 == 9
+assert msg1.decode() == "high-priority" and prio1 == 9
 
 fiso.mq_close(mq)
 fiso.mq_unlink("/demo_mq")
@@ -110,7 +110,7 @@ fiso.shm_write(s, 0, "shared-hello")
 fiso.shm_write_i64(s, 1024, 123456789)
 
 sh2 = fiso.shm_attach("/demo_shm", true)   # 另一进程也可用 name attach
-assert fiso.shm_read(sh2, 0, 11) == "shared-hello"
+assert fiso.shm_read(sh2, 0, 11).decode() == "shared-hello"
 assert fiso.shm_read_i64(sh2, 1024) == 123456789
 
 sem = fiso.sem_open("/demo_sem", "rwc", 1, 420)  # 初始值 1
@@ -132,13 +132,23 @@ import fiso
 
 fiso.signal_set_handler(fiso.SIGUSR1)     # 安装异步信号安全计数器（不在信号上下文里跑解释器）
 fiso.kill(fiso.getpid(), fiso.SIGUSR1)
-fiso.signal_dispatch(func(sig):
-    print("caught signal", sig)
-, 4)                                    # 在当前原生调用期间借用回调，无悬空闭包风险
+fiso.kill(fiso.getpid(), fiso.SIGUSR1)
 
-# 或同步等待：先把 SIGUSR2 加入屏蔽集，再 sigwait
+def on_sig(sig):
+    print("caught signal", sig)
+
+n = 0
+for i in range(10):
+    n = n + fiso.signal_dispatch(on_sig, 16)   # 在当前原生调用期间借用回调，无悬空闭包风险
+    if n >= 2:
+        break
+
+# 或同步等待：先把 SIGUSR2 加入屏蔽集，再 sigwait（sigqueue 可携带整型 value）
 fiso.sigprocmask("block", [fiso.SIGUSR2])
-got = fiso.sigwait([fiso.SIGUSR2], 1000)  # 超时返回 None，命中返回信号号
+fiso.sigqueue(fiso.getpid(), fiso.SIGUSR2, 777)
+info = fiso.sigwait([fiso.SIGUSR2], 1000)  # 超时返回 None，命中返回 {sig, pid, uid, code, value}
+if info != None:
+    assert info["sig"] == fiso.SIGUSR2 and info["value"] == 777
 ```
 
 ### 6. Unix socket 传递文件描述符（SCM_RIGHTS）
@@ -148,9 +158,9 @@ import fiso
 
 a, b = fiso.unix_pair(fiso.SOCK_STREAM, false)
 fd = fiso.shm_open_fd("/demo_shm")  # 任意要传递的 fd
-fiso.unix_send_fd(a, fd, b"FD")
-res = fiso.unix_recv_fd(b, 1000)    # {fd: 新fd, data: b"FD"}
-print("received fd:", res["fd"], "payload:", res["data"])
+fiso.unix_send_fd(a, fd, "FD")
+res = fiso.unix_recv_fd(b, 1000)    # {fd: 新fd, data: bytes}
+print("received fd:", res["fd"], "payload:", res["data"].decode())
 fiso.close(res["fd"])
 fiso.close(a)
 fiso.close(b)
@@ -252,7 +262,7 @@ fiso.close(b)
 | `kill` / `sigqueue` | `(pid, sig)` / `(pid, sig, value)` | 发送普通信号 / `SIGQUEUE` 带附加值信号 |
 | `sigprocmask` | `(how, sig_list)` | 屏蔽/解除屏蔽/设置信号集；`how` 可为 `"block"`/`"unblock"`/`"setmask"` 或常量；返回旧掩码列表 |
 | `sigpending` | `()` | 当前 pending 信号号列表 |
-| `sigwait` | `(sig_list, timeout_ms=-1)` | 同步等待集合内信号到达，返回信号号；超时返回 `None` |
+| `sigwait` | `(sig_list, timeout_ms=-1)` | 同步等待集合内信号到达（内部 `sigtimedwait` 并在返回前恢复原掩码），返回 `{sig, pid, uid, code, value}`；超时返回 `None` |
 | `signal_set_handler` | `(sig)` | 安装异步信号安全计数 handler（信号到达只累加计数，不进入 VM） |
 | `on_signal` | `(sig[, callback, timeout_ms=1000])` | 不传回调：安装计数 handler；传回调：循环消费已捕获信号并调用 `cb(sig)` 直到超时，返回处理次数 |
 | `signal_dispatch` | `(callback, max_per_sig=16)` | 在当前调用内借用 `callback` 分发所有已捕获信号，返回回调次数 |
@@ -273,9 +283,9 @@ fiso.close(b)
 | `unix_accept` | `(lfd, timeout_ms=-1)` | accept 新连接 fd；超时返回 `None` |
 | `unix_connect` | `(fd, path, timeout_ms=-1)` | 连接到对端（支持超时连接） |
 | `send` / `recv` | `(fd, data[, flags])` / `(fd, n[, timeout_ms, flags])` | 流式收发字节 |
-| `sendto_unix` / `recvfrom_unix` | `(fd, data, path)` / `(fd, n, timeout_ms=-1)` | 数据报收发；`recvfrom_unix` 返回 `{data, addr}` |
+| `sendto_unix` / `recvfrom_unix` | `(fd, data, path)` / `(fd, n, timeout_ms=-1)` | 数据报收发；`recvfrom_unix` 返回 `[data_bytes, peer_addr_str]` |
 | `unix_sockname` / `unix_peername` | `(fd)` | 本端 / 对端地址字符串 |
-| `unix_send_fd` | `(sock, passfd, payload=b"F")` | 通过 `SCM_RIGHTS` 把 `passfd` 发送给对端进程（伴随字节 payload） |
+| `unix_send_fd` | `(sock, passfd, payload="F")` | 通过 `SCM_RIGHTS` 把 `passfd` 发送给对端进程（伴随字节 payload） |
 | `unix_recv_fd` | `(sock, timeout_ms=-1)` | 接收 `{fd: 收到的fd（未收到则 -1）, data: payload_bytes}` |
 
 ## 设计要点与限制
