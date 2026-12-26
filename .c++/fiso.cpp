@@ -12,7 +12,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
-#include <mqueue.h>
+#ifndef __ANDROID__
+#include <mqueue.h>   // bionic 不提供 POSIX mqueue
+#endif
 #include <semaphore.h>
 #include <set>
 #include <signal.h>
@@ -548,6 +550,7 @@ XW_FN(fn_epoll_wait)
     return out.raw();
 XW_END
 
+#ifndef __ANDROID__
 // ---------------- POSIX 消息队列 ----------------
 XW_FN(fn_mq_open)
     need(argc, 1, "mq_open");
@@ -660,6 +663,30 @@ XW_FN(fn_mq_notify)
     return retBool(true);
 XW_END
 
+#else
+XW_FN(fn_mq_open)
+    fail("OSError", "mq_open: Android/bionic 不支持 POSIX mqueue");
+XW_END
+XW_FN(fn_mq_send)
+    fail("OSError", "mq_send: Android/bionic 不支持 POSIX mqueue");
+XW_END
+XW_FN(fn_mq_receive)
+    fail("OSError", "mq_receive: Android/bionic 不支持 POSIX mqueue");
+XW_END
+XW_FN(fn_mq_close)
+    fail("OSError", "mq_close: Android/bionic 不支持 POSIX mqueue");
+XW_END
+XW_FN(fn_mq_unlink)
+    fail("OSError", "mq_unlink: Android/bionic 不支持 POSIX mqueue");
+XW_END
+XW_FN(fn_mq_getattr)
+    fail("OSError", "mq_getattr: Android/bionic 不支持 POSIX mqueue");
+XW_END
+XW_FN(fn_mq_notify)
+    fail("OSError", "mq_notify: Android/bionic 不支持 POSIX mqueue");
+XW_END
+#endif
+
 // ---------------- SysV 消息队列 ----------------
 key_t ipcKey(LaxValue* v, int proj = 1) {
     if (lax_is_int(v)) return (key_t)toInt(v);
@@ -760,6 +787,7 @@ struct ShmRegion : HandleBase {
 
 HandleTable g_shmTable;
 
+#ifndef __ANDROID__
 XW_FN(fn_shm_create)
     need(argc, 2, "shm_create");
     std::string name = posixObjName(toStr(args[0]));
@@ -777,7 +805,13 @@ XW_FN(fn_shm_create)
     r->fd = fd; r->addr = p; r->size = (size_t)size64;
     return retInt(g_shmTable.add(r));
 XW_END
+#else
+XW_FN(fn_shm_create)
+    fail("OSError", "shm_create: Android/bionic 无 shm_open");
+XW_END
+#endif
 
+#ifndef __ANDROID__
 XW_FN(fn_shm_attach)
     need(argc, 1, "shm_attach");
     std::string name = posixObjName(toStr(args[0]));
@@ -795,6 +829,11 @@ XW_FN(fn_shm_attach)
     r->fd = fd; r->addr = p; r->size = sz; r->writeable = wr;
     return retInt(g_shmTable.add(r));
 XW_END
+#else
+XW_FN(fn_shm_attach)
+    fail("OSError", "shm_attach: Android/bionic 无 shm_open");
+XW_END
+#endif
 
 XW_FN(fn_shm_map_fd)
     need(argc, 2, "shm_map_fd");
@@ -890,6 +929,7 @@ XW_FN(fn_shm_close)
     return retBool(g_shmTable.remove(toInt(args[0])));
 XW_END
 
+#ifndef __ANDROID__
 XW_FN(fn_shm_open_fd)
     need(argc, 1, "shm_open_fd");
     std::string name = posixObjName(toStr(args[0]));
@@ -898,7 +938,13 @@ XW_FN(fn_shm_open_fd)
     if (fd < 0) failOSError("shm_open " + name);
     return retInt(fd);
 XW_END
+#else
+XW_FN(fn_shm_open_fd)
+    fail("OSError", "shm_open_fd: Android/bionic 无 shm_open");
+XW_END
+#endif
 
+#ifndef __ANDROID__
 XW_FN(fn_shm_unlink)
     need(argc, 1, "shm_unlink");
     std::string name = posixObjName(toStr(args[0]));
@@ -906,6 +952,11 @@ XW_FN(fn_shm_unlink)
     if (rc != 0 && errno != ENOENT) failOSError("shm_unlink " + name);
     return retBool(true);
 XW_END
+#else
+XW_FN(fn_shm_unlink)
+    fail("OSError", "shm_unlink: Android/bionic 无 shm_unlink");
+XW_END
+#endif
 
 // SysV shm
 XW_FN(fn_shmget)

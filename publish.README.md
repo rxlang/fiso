@@ -22,7 +22,7 @@
 
 ### 从官方 xen 源安装（推荐）
 
-支持平台：`x86_64`、`aarch64`、`armv7`、`x86`（官方源按当前架构自动下载对应单平台包，无需现场编译 C++）。
+支持平台：`x86_64`、`aarch64`、`armv7`、`x86`、`aarch64-bionic`、`armv7-bionic`（含 Android/Termux bionic；官方源按当前架构自动下载对应单平台包，无需现场编译 C++）。
 
 ```bash
 xen add @rxlang/fiso
@@ -30,7 +30,7 @@ xen add @rxlang/fiso
 
 ### 从 GitHub Release 手动安装
 
-从 [Releases](https://github.com/rxlang/fiso/releases) 下载对应平台的 `.xe`（或包含全部 4 架构的 `-all.xe`）：
+从 [Releases](https://github.com/rxlang/fiso/releases) 下载对应平台的 `.xe`（或包含全部 6 架构的 `-all.xe`）：
 
 ```bash
 xen install fiso-0.1.0-x86_64.xe
@@ -42,10 +42,10 @@ xen install fiso-0.1.0-x86_64.xe
 git clone https://github.com/rxlang/fiso.git
 cd fiso
 bash scripts/build.sh                 # 只编当前主机架构
-bash scripts/build.sh x86_64 aarch64 armv7 x86   # 交叉编译全部支持架构
+bash scripts/build.sh x86_64 aarch64 armv7 x86 aarch64-bionic armv7-bionic   # 交叉编译全部支持架构
 ```
 
-构建脚本保持动态链接宿主 `libstdc++`（与宿主 `xen` 共享同一套 C++ 运行时与堆分配器；避免插件静态链接第二份 `libstdc++` 引发跨模块内存释放冲突），OpenSSL 则静态链接进各自 `.so`（配合 `-Wl,--exclude-libs,ALL` 隔离符号）。交叉编译器约定：
+构建脚本对 glibc 架构动态链接宿主 `libstdc++`（与宿主 `xen` 共享同一套 C++ 运行时与堆分配器；避免插件静态链接第二份 `libstdc++` 引发跨模块内存释放冲突），对 bionic 架构使用 Android NDK `clang++` 并静态链 `libc++`（`-static-libstdc++`，避免依赖包内不携带的 `libc++_shared.so`）；OpenSSL 静态链接进各自 `.so`（配合 `-Wl,--exclude-libs,ALL` 隔离符号）。交叉编译器约定（bionic 需 Android NDK r27c，默认 `/tmp/android-ndk-r27c`，可用 `ANDROID_NDK_ROOT` 覆盖）：
 
 | 架构参数 | C++ 交叉编译器 | strip 工具 |
 | --- | --- | --- |
@@ -53,6 +53,10 @@ bash scripts/build.sh x86_64 aarch64 armv7 x86   # 交叉编译全部支持架�
 | `aarch64` | `aarch64-linux-gnu-g++` | `aarch64-linux-gnu-strip` |
 | `armv7` | `arm-linux-gnueabihf-g++` | `arm-linux-gnueabihf-strip` |
 | `x86` | `i686-linux-gnu-g++` | `i686-linux-gnu-strip` |
+| `aarch64-bionic` | `$NDK/.../aarch64-linux-android29-clang++` | `$NDK/.../llvm-strip` |
+| `armv7-bionic` | `$NDK/.../armv7a-linux-androideabi29-clang++` | `$NDK/.../llvm-strip` |
+
+> Android/bionic 无 POSIX `mqueue` 与 `shm_open`，`mq_*`、`shm_create`、`shm_attach`、`shm_open_fd`、`shm_unlink` 在 bionic 包中保留导出面但调用时抛 `OSError`；其余 pipe/FIFO/SysV IPC/信号/Unix socket 与 `SCM_RIGHTS` 均可用。
 
 ## 快速上手
 
@@ -309,12 +313,12 @@ XEN_BIN=/path/to/xen python3 tests/test_fiso.py
 仓库 `.github/workflows/ci.yml` 配置了完整的 GitHub Actions 流水线：
 
 - **xen 构建**：固定 `rxlang/x-lang` 提交 `aa4d295f6269faba685fb2ce39baa9e43f63b97d` 编译 `xen` 并在各 job 间共享。
-- **四架构矩阵构建**（`x86_64`、`aarch64`、`armv7`、`x86`）：
-  - `x86_64` 使用系统 `libssl-dev`；其它三个交叉架构自动构建 OpenSSL 3.0.15 静态库（`scripts/build_openssl_cross.sh`，带 Actions cache），交叉编译 `.so`（动态链接标准运行时，保证与宿主 `xen` 运行时一致）。
+- **六架构矩阵构建**（`x86_64`、`aarch64`、`armv7`、`x86`、`aarch64-bionic`、`armv7-bionic`）：
+  - `x86_64` 使用系统 `libssl-dev`；其它交叉架构自动构建 OpenSSL 3.0.15 静态库（`scripts/build_openssl_cross.sh`，带 Actions cache），交叉编译 `.so`；bionic 两平台由 Android NDK r27c（API 29，`-static-libstdc++`）编译。
   - 用 `xen pack --single-platform=<arch>` 打包**仅含当前架构 `.so`** 的独立 `.xe`，作为 Actions Artifact 上传。
 - **原生测试**：`x86_64` 构建任务在真实 Linux 环境中运行 `tests/test_fiso.py` 跨进程测试。
 - **Tag 自动发版**：推送形如 `v0.1.0` 的 tag（需与 `x.mod.json` 的 `version` 一致）时，自动：
-  1. 汇总 4 个单平台 `.xe` 并额外生成四合一 `<name>-<ver>-all.xe`；
+  1. 汇总 6 个单平台 `.xe` 并额外生成六合一 `<name>-<ver>-all.xe`；
   2. 创建/更新 GitHub Release 并上传附件（`gh release upload --clobber`）；
   3. 生成 `platform/url/sha256/size` 清单，通过 `xen publish --scope rxlang --republish --urls-json ...` 发布到官方 xen 源（需仓库 Actions Secret `XEN_REGISTRY_TOKEN`）。
 
